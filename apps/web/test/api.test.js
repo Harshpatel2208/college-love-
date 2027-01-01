@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {createApp} from '../server.js';
+import {testDatabase} from './database.js';
 
 test('verified profiles, mutual matching, private chat, safety and deletion', async t => {
   const codes=new Map();
-  const app=await createApp({env:{DATA_DIR:':memory:',COLLEGE_DOMAINS:'ac.in',PUBLIC_ORIGIN:'http://localhost:3000'},
+  const app=await createApp({database:await testDatabase(),env:{COLLEGE_DOMAINS:'ac.in',PUBLIC_ORIGIN:'http://localhost:3000'},
     sendMail:async (email,code)=>codes.set(email,code)});
   app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
   t.after(()=>app.close());

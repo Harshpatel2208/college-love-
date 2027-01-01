@@ -1,35 +1,37 @@
 # Campus Love
 
-College connection app with a responsive website, shared API and React Native mobile client.
+Campus Love contains a responsive website, a Node.js API, and an Expo React Native app. The web and mobile clients share a PostgreSQL database through the API.
 
-## Project structure
+## Structure
 
 ```text
 apps/
-  web/       Website, Node API, database adapter and Vercel configuration
-    api/     Vercel Function entry point
-    public/  Browser assets
-    test/    API integration tests
+  web/       Website, API, PostgreSQL adapter and tests
   mobile/    Expo React Native app
-archive/     Original prototype, kept for reference only
+render.yaml  Render deployment blueprint
+compose.yaml Local PostgreSQL for development
+archive/     Historical prototype
 ```
 
 ## Local development
 
+Start PostgreSQL with Docker Compose or use your own PostgreSQL instance.
+
 ```powershell
+docker compose up -d postgres
 cd apps/web
-npm install
+npm ci
 Copy-Item .env.example .env
-# Configure SMTP in .env before testing email login.
+# Set DATABASE_URL, CODE_SECRET and email settings in .env.
 npm start
 ```
 
-Open http://localhost:3000. The local server uses a file database unless a hosted Turso database is configured. See [web setup](apps/web/README.md) for environment variables and Vercel deployment.
+Open http://localhost:3000. See [web setup](apps/web/README.md) for configuration and tests. For mobile setup see [mobile guide](apps/mobile/README.md).
 
-For mobile, run `npm install` and `npm start` in `apps/mobile`. Set `EXPO_PUBLIC_API_URL` in `apps/mobile/.env` to the reachable API origin. See [mobile setup](apps/mobile/README.md).
+## Render
 
-## Vercel
+After pushing these local changes, import the repository as a Render Blueprint using `render.yaml`. It defines a free web service and a free PostgreSQL database for testing. Review the plan before creating resources. Free Render PostgreSQL has an expiration period, so choose an appropriate paid plan for persistent production use. Configure Resend and college domains in Render before testing email login.
 
-Import this GitHub repository into Vercel with **Root Directory** set to `apps/web` and framework preset **Other**. Configure the database, SMTP, public origin and code secret in Vercel Environment Variables before using the deployment. The mobile app is distributed separately and points at the deployed API URL.
+The mobile app points `EXPO_PUBLIC_API_URL` to the deployed Render HTTPS URL. It is built and distributed separately using Expo.
 
-No sample users are seeded. Two verified college accounts with completed profiles can test matching and chat.
+This local migration does not transfer any existing Turso data. Back up and migrate existing data before switching a live application.

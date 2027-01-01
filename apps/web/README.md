@@ -1,43 +1,45 @@
 # Campus Love Web and API
 
-## Local development
+## Local setup
 
-Use Node.js 22.14 or newer.
+Use Node.js 22 and PostgreSQL. From the repository root, start the optional local database with `docker compose up -d postgres`, or provide your own PostgreSQL connection string.
 
 ```powershell
-npm install
+cd apps/web
+npm ci
 Copy-Item .env.example .env
 notepad .env
 npm start
 ```
 
-Open http://localhost:3000. Without TURSO_DATABASE_URL, local development uses `data/campus.sqlite`. The database and .env are excluded from Git. Email login requires a working SMTP provider.
+Open http://localhost:3000. The example DATABASE_URL matches the local Compose database. Set CODE_SECRET to a random value and configure email before testing login. The application creates its tables on startup.
 
-## Environment variables
+Generate a secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+
+## Configuration
 
 | Variable | Purpose |
 | --- | --- |
-| TURSO_DATABASE_URL | Hosted libSQL/Turso database URL, such as `libsql://...` |
-| TURSO_AUTH_TOKEN | Database access token for the hosted database |
-| CODE_SECRET | Long random secret used to protect verification codes |
-| PUBLIC_ORIGIN | Exact website origin, for example `https://your-project.vercel.app` |
-| SMTP_HOST, SMTP_PORT, SMTP_SECURE | SMTP server settings |
-| SMTP_USER, SMTP_PASS, MAIL_FROM | SMTP credentials and provider-approved sender |
-| COLLEGE_DOMAINS | Comma-separated allowed email suffixes, ideally specific college domains |
-| PORT, HOST, DATA_DIR | Local server settings |
+| DATABASE_URL | PostgreSQL connection string. Use the internal Render URL when hosting on Render. |
+| CODE_SECRET | Long random secret for OTP verification. Required in hosting environments. |
+| PUBLIC_ORIGIN | Exact public HTTPS origin. Render defaults to RENDER_EXTERNAL_URL. |
+| COLLEGE_DOMAINS | Comma-separated approved email suffixes, ideally specific college domains. |
+| RESEND_API_KEY | Resend sending API key for email over HTTPS. |
+| MAIL_FROM | Verified sender address, for example `Campus Love <login@example.com>`. |
+| SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS | Optional SMTP fallback when Resend is not configured. |
+| PORT, HOST | Local listener settings. Render sets the port and binds to 0.0.0.0. |
 
-Generate a secret locally with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Never commit credentials. Use two distinct approved email accounts to test mutual matching and chat.
+Never commit `.env` or paste credentials into chat. Resend requires a verified sending domain for general recipients. Free Render web services block outbound SMTP ports, so use RESEND_API_KEY and MAIL_FROM on Render.
 
-## Deploy on Vercel
+## Render deployment
 
-1. Import the GitHub repository and set Root Directory to `apps/web`. Select the **Other** framework preset.
-2. Create a persistent Turso/libSQL database and configure TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel. Vercel Functions cannot persist a local SQLite file. The function refuses to start without a hosted database and CODE_SECRET.
-3. Set CODE_SECRET, SMTP settings, COLLEGE_DOMAINS and PUBLIC_ORIGIN in the deployment environment. Set PUBLIC_ORIGIN to the exact HTTPS URL users will open. For a preview, use its deployment URL or leave PUBLIC_ORIGIN unset to use VERCEL_URL.
-4. Deploy. The web assets are served from `public/` and `api/[...path].js` handles API requests.
+After pushing the changes, create a Render Blueprint from this repository using `render.yaml`. Review the proposed web and database plans before applying. The blueprint connects DATABASE_URL to the database's internal connection string and generates CODE_SECRET. Enter COLLEGE_DOMAINS, RESEND_API_KEY and MAIL_FROM in Render. The free database is for testing and expires; select an appropriate plan for production.
 
-Database tables are created on first API use. The mobile app must point to the deployed HTTPS origin. A native app build is distributed through Expo or app stores.
+For manual setup, create a PostgreSQL database and a Node Web Service with root directory `apps/web`, build command `npm ci && npm run build`, and start command `npm start`. Set DATABASE_URL to the database's internal URL and configure the other variables above. The health endpoint is `/healthz`.
 
-## Tests and operations
+If a previous Turso deployment contains real data, back it up and migrate it separately before switching traffic. This version creates a fresh PostgreSQL schema and does not import Turso data.
+
+## Tests
 
 ```powershell
 npm test
@@ -45,4 +47,6 @@ npm run build
 node --env-file-if-exists=.env review-reports.js
 ```
 
-Tests use an isolated local database and injected email delivery. The report command is read-only and intended for authorized operators. Before public launch, arrange privacy and retention policies, age assurance, staffed moderation, upload scanning, backups and monitoring.
+Tests use an isolated PostgreSQL engine and injected email delivery. To test against a real PostgreSQL server, set TEST_DATABASE_URL to a dedicated empty test database before running `npm test`. The test creates and deletes test accounts, so never use a production database.
+
+Before public launch, arrange privacy and retention policies, age assurance, staffed moderation, upload scanning, backups and monitoring.

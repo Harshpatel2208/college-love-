@@ -29,28 +29,27 @@ const publicUser = u => ({
 });
 export async function createApp(options = {}) {
   const env = options.env || process.env;
-  if (env.VERCEL && !env.CODE_SECRET) throw new Error('CODE_SECRET is required on Vercel.');
-  const db = await openDatabase(env, root);
+  if ((env.VERCEL || env.RENDER) && !env.CODE_SECRET) throw new Error('CODE_SECRET is required in hosting environments.');
+  const db = options.database || await openDatabase(env);
   await db.schema(`
-    PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL DEFAULT '',
       college TEXT NOT NULL DEFAULT '', age INTEGER NOT NULL DEFAULT 0, course TEXT NOT NULL DEFAULT '',
       year TEXT NOT NULL DEFAULT '', bio TEXT NOT NULL DEFAULT '', intent TEXT NOT NULL DEFAULT '',
-      photos TEXT NOT NULL DEFAULT '[]', exam INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+      photos TEXT NOT NULL DEFAULT '[]', exam INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0, created BIGINT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS codes (email TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, n INTEGER NOT NULL, expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, mime TEXT NOT NULL, bytes BLOB NOT NULL);
-    CREATE TABLE IF NOT EXISTS likes (from_id TEXT REFERENCES users(id) ON DELETE CASCADE, to_id TEXT REFERENCES users(id) ON DELETE CASCADE, note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, PRIMARY KEY(from_id,to_id));
-    CREATE TABLE IF NOT EXISTS like_actions (id TEXT PRIMARY KEY, user_id TEXT REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, created INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS matches (id TEXT PRIMARY KEY, a TEXT REFERENCES users(id) ON DELETE CASCADE, b TEXT REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, UNIQUE(a,b));
-    CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, match_id TEXT REFERENCES matches(id) ON DELETE CASCADE, sender TEXT REFERENCES users(id) ON DELETE CASCADE, body TEXT NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS codes (email TEXT PRIMARY KEY, digest TEXT NOT NULL, expires BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, sent BIGINT NOT NULL);
+    CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, n INTEGER NOT NULL, expires BIGINT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires BIGINT NOT NULL);
+    CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, mime TEXT NOT NULL, bytes BYTEA NOT NULL);
+    CREATE TABLE IF NOT EXISTS likes (from_id TEXT REFERENCES users(id) ON DELETE CASCADE, to_id TEXT REFERENCES users(id) ON DELETE CASCADE, note TEXT NOT NULL DEFAULT '', created BIGINT NOT NULL, PRIMARY KEY(from_id,to_id));
+    CREATE TABLE IF NOT EXISTS like_actions (id TEXT PRIMARY KEY, user_id TEXT REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, created BIGINT NOT NULL);
+    CREATE TABLE IF NOT EXISTS matches (id TEXT PRIMARY KEY, a TEXT REFERENCES users(id) ON DELETE CASCADE, b TEXT REFERENCES users(id) ON DELETE CASCADE, created BIGINT NOT NULL, UNIQUE(a,b));
+    CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, match_id TEXT REFERENCES matches(id) ON DELETE CASCADE, sender TEXT REFERENCES users(id) ON DELETE CASCADE, body TEXT NOT NULL, created BIGINT NOT NULL, seq BIGSERIAL UNIQUE);
     CREATE INDEX IF NOT EXISTS messages_match ON messages(match_id,created);
     CREATE TABLE IF NOT EXISTS blocks (from_id TEXT REFERENCES users(id) ON DELETE CASCADE, to_id TEXT REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(from_id,to_id));
     CREATE TABLE IF NOT EXISTS passes (from_id TEXT REFERENCES users(id) ON DELETE CASCADE, to_id TEXT REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(from_id,to_id));
-    CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, from_id TEXT REFERENCES users(id) ON DELETE CASCADE, to_id TEXT REFERENCES users(id) ON DELETE CASCADE, reason TEXT NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, from_id TEXT REFERENCES users(id) ON DELETE CASCADE, to_id TEXT REFERENCES users(id) ON DELETE CASCADE, reason TEXT NOT NULL, created BIGINT NOT NULL);
     CREATE TABLE IF NOT EXISTS votes (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, choice TEXT NOT NULL);
   `);
   const {
@@ -59,7 +58,7 @@ export async function createApp(options = {}) {
     run,
     transaction
   } = db;
-  const origin = env.PUBLIC_ORIGIN || (env.VERCEL_URL ? 'https://' + env.VERCEL_URL : 'http://localhost:3000');
+  const origin = env.PUBLIC_ORIGIN || env.RENDER_EXTERNAL_URL || (env.VERCEL_URL ? 'https://' + env.VERCEL_URL : 'http://localhost:3000');
   const secure = origin.startsWith('https://');
   const codeSecret = options.codeSecret || env.CODE_SECRET || randomBytes(32).toString('hex');
   const digestCode = (email, code) => createHmac('sha256', codeSecret).update(email + ':' + code).digest('hex');
@@ -74,7 +73,14 @@ export async function createApp(options = {}) {
       }
     } : {})
   }) : null;
-  const sendMail = options.sendMail || (transport ? async (email, code) => transport.sendMail({
+  const sendMail = options.sendMail || (env.RESEND_API_KEY && env.MAIL_FROM ? async (email, code) => {
+    const response=await fetch('https://api.resend.com/emails',{
+      method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},
+      body:JSON.stringify({from:env.MAIL_FROM,to:[email],subject:'Your Campus Love verification code',text:'Your verification code is '+code+'. It expires in 10 minutes.'}),
+      signal:AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error('Email delivery failed.');
+  } : transport ? async (email, code) => transport.sendMail({
     from: env.MAIL_FROM,
     to: email,
     subject: 'Your Campus Love verification code',
@@ -102,8 +108,8 @@ export async function createApp(options = {}) {
   async function rate(key, max, windowMs) {
     const now = Date.now();
     const entry = await get(`INSERT INTO rate_limits(key,n,expires) VALUES(?,1,?)
-      ON CONFLICT(key) DO UPDATE SET n=CASE WHEN expires<? THEN 1 ELSE n+1 END,
-      expires=CASE WHEN expires<? THEN excluded.expires ELSE expires END RETURNING n`, key, now + windowMs, now, now);
+      ON CONFLICT(key) DO UPDATE SET n=CASE WHEN rate_limits.expires<? THEN 1 ELSE rate_limits.n+1 END,
+      expires=CASE WHEN rate_limits.expires<? THEN excluded.expires ELSE rate_limits.expires END RETURNING n`, key, now + windowMs, now, now);
     if (entry.n > max) fail(429, 'Too many requests. Please try again later.');
     if (Math.random() < .01) {
       await run('DELETE FROM rate_limits WHERE expires<?', now);
@@ -149,7 +155,13 @@ export async function createApp(options = {}) {
         if (req.headers.origin && req.headers.origin !== origin) fail(403, 'Origin not allowed.');
         if (req.headers.cookie && !req.headers.authorization && !req.headers.origin) fail(403, 'Origin required.');
       }
-      const ip = env.VERCEL ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown' : req.socket.remoteAddress || 'unknown';
+      const ip = env.VERCEL ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown'
+        : env.RENDER ? String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').at(-1).trim()
+        : req.socket.remoteAddress || 'unknown';
+      if (route === '/healthz' && method === 'GET') {
+        await get('SELECT 1 AS ok');
+        return json(200,{ok:true});
+      }
       if (route === '/api/auth/request' && method === 'POST') {
         await rate('auth:' + ip, 15, 3600000);
         const b = await body(req),
@@ -160,11 +172,14 @@ export async function createApp(options = {}) {
         if (old && Date.now() - old.sent < 60000) fail(429, 'Wait one minute before requesting another code.');
         const code = String(randomInt(100000, 1000000)),
           now = Date.now();
-        await run('INSERT OR REPLACE INTO codes(email,digest,expires,attempts,sent) VALUES(?,?,?,0,?)', email, digestCode(email, code), now + 600000, now);
+        const issued=await get(`INSERT INTO codes(email,digest,expires,attempts,sent) VALUES(?,?,?,0,?)
+          ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,attempts=0,sent=excluded.sent
+          WHERE codes.sent<=? RETURNING email`,email,digestCode(email,code),now+600000,now,now-60000);
+        if (!issued) fail(429,'Wait one minute before requesting another code.');
         try {
           await sendMail(email, code);
         } catch {
-          await run('DELETE FROM codes WHERE email=?', email);
+          await run('DELETE FROM codes WHERE email=? AND digest=?', email,digestCode(email,code));
           fail(503, 'Could not deliver the verification email.');
         }
         return json(200, {
@@ -176,15 +191,15 @@ export async function createApp(options = {}) {
         const b = await body(req),
           email = clean(b.email, 254).toLowerCase(),
           code = clean(b.code, 6);
-        const row = await get('SELECT * FROM codes WHERE email=?', email);
-        if (!row || row.expires < Date.now() || row.attempts >= 5) fail(400, 'Code expired or invalid. Request a new one.');
-        await run('UPDATE codes SET attempts=attempts+1 WHERE email=?', email);
+        const row = await get('UPDATE codes SET attempts=attempts+1 WHERE email=? AND expires>? AND attempts<5 RETURNING *', email,Date.now());
+        if (!row) fail(400, 'Code expired or invalid. Request a new one.');
         if (!/^\d{6}$/.test(code) || !timingSafeEqual(Buffer.from(row.digest, 'hex'), Buffer.from(digestCode(email, code), 'hex'))) fail(400, 'Invalid verification code.');
         const token = randomBytes(32).toString('hex'),
           now = Date.now();
         const u = await transaction(async () => {
-          await run('DELETE FROM codes WHERE email=?', email);
-          await run('INSERT OR IGNORE INTO users(id,email,created) VALUES(?,?,?)', id(), email, now);
+          const consumed=await get('DELETE FROM codes WHERE email=? AND digest=? AND expires>? RETURNING email', email,row.digest,now);
+          if (!consumed) fail(400,'Code already used or expired.');
+          await run('INSERT INTO users(id,email,created) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING', id(), email, now);
           const user = await get('SELECT * FROM users WHERE email=?', email);
           await run('INSERT INTO sessions VALUES(?,?,?)', hash(token), user.id, now + 30 * DAY);
           return user;
@@ -268,7 +283,11 @@ export async function createApp(options = {}) {
       if ((route.startsWith('/api/photos/') || route.startsWith('/media/')) && method === 'GET') {
         const u = await requireUser(req),
           media = await get('SELECT * FROM media WHERE id=?', route.split('/').at(-1));
-        if (!media || media.user_id !== u.id && ((await blocked(u.id, media.user_id)) || !(await get('SELECT 1 FROM users, json_each(users.photos) WHERE users.id=? AND complete=1 AND exam=0 AND json_each.value=?', media.user_id, media.id)))) fail(404, 'Photo not found.');
+        if (!media) fail(404, 'Photo not found.');
+        if (media.user_id !== u.id) {
+          const owner=await get('SELECT photos FROM users WHERE id=? AND complete=1 AND exam=0',media.user_id);
+          if (!owner || (await blocked(u.id,media.user_id)) || !JSON.parse(owner.photos).includes(media.id)) fail(404,'Photo not found.');
+        }
         res.writeHead(200, {
           'Content-Type': media.mime,
           'Cache-Control': 'private, no-store'
@@ -318,6 +337,9 @@ export async function createApp(options = {}) {
         if (kind === 'superComment' && !note) fail(400, 'A super comment needs a note.');
         if (target === u.id || !(await get('SELECT 1 FROM users WHERE id=? AND complete=1 AND exam=0', target)) || (await blocked(u.id, target))) fail(404, 'Profile not available.');
         const match = await transaction(async () => {
+          // Serialize simultaneous likes between the same two users.
+          const pair=[u.id,target].sort().join(':');
+          await get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',pair);
           const existing = await get('SELECT 1 FROM likes WHERE from_id=? AND to_id=?', u.id, target);
           if (!existing) {
             const now = Date.now();
@@ -325,14 +347,14 @@ export async function createApp(options = {}) {
             if (kind !== 'like' && (await get('SELECT COUNT(*) AS n FROM like_actions WHERE user_id=? AND kind=? AND created>?', u.id, kind, now - 3 * DAY)).n >= 3) fail(429, 'This super action limit has been reached.');
             await run('INSERT INTO like_actions VALUES(?,?,?,?)', id(), u.id, kind, now);
           }
-          await run('INSERT OR IGNORE INTO likes VALUES(?,?,?,?)', u.id, target, note, Date.now());
+          await run('INSERT INTO likes VALUES(?,?,?,?) ON CONFLICT(from_id,to_id) DO NOTHING', u.id, target, note, Date.now());
           if (!(await get('SELECT 1 FROM likes WHERE from_id=? AND to_id=?', target, u.id))) return null;
           const [a, b] = [u.id, target].sort();
           const freshId = id();
-          const inserted = await run('INSERT OR IGNORE INTO matches VALUES(?,?,?,?)', freshId, a, b, Date.now());
+          const inserted = await run('INSERT INTO matches(id,a,b,created) VALUES(?,?,?,?) ON CONFLICT(a,b) DO NOTHING', freshId, a, b, Date.now());
           if (inserted.changes) {
             for (const l of await all('SELECT from_id,note FROM likes WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)', u.id, target, target, u.id)) {
-              if (l.note) await run('INSERT INTO messages VALUES(?,?,?,?,?)', id(), freshId, l.from_id, l.note, Date.now());
+              if (l.note) await run('INSERT INTO messages(id,match_id,sender,body,created) VALUES(?,?,?,?,?)', id(), freshId, l.from_id, l.note, Date.now());
             }
           }
           return (await get('SELECT id FROM matches WHERE a=? AND b=?', a, b)).id;
@@ -348,7 +370,7 @@ export async function createApp(options = {}) {
           target = clean(b.id, 32);
         requireComplete(u);
         if (target === u.id || !(await get('SELECT 1 FROM users WHERE id=? AND complete=1', target))) fail(404, 'Profile not available.');
-        await run('INSERT OR IGNORE INTO passes VALUES(?,?)', u.id, target);
+        await run('INSERT INTO passes VALUES(?,?) ON CONFLICT(from_id,to_id) DO NOTHING', u.id, target);
         return json(200, {
           ok: true
         });
@@ -360,7 +382,7 @@ export async function createApp(options = {}) {
         for (const m of rows) {
           if (await blocked(m.a, m.b)) continue;
           const other = await get('SELECT * FROM users WHERE id=?', m.a === u.id ? m.b : m.a);
-          const last = await get('SELECT body,created FROM messages WHERE match_id=? ORDER BY created DESC,rowid DESC LIMIT 1', m.id);
+          const last = await get('SELECT body,created FROM messages WHERE match_id=? ORDER BY created DESC,seq DESC LIMIT 1', m.id);
           matches.push({
             id: m.id,
             profile: publicUser(other),
@@ -376,7 +398,7 @@ export async function createApp(options = {}) {
         const u = await requireUser(req),
           m = await matchFor(u, messageRoute[1]);
         if (method === 'GET') {
-          const messages = await all('SELECT id,sender,body,created FROM messages WHERE match_id=? ORDER BY created ASC,rowid ASC LIMIT 1000', m.id);
+          const messages = await all('SELECT id,sender,body,created FROM messages WHERE match_id=? ORDER BY created ASC,seq ASC LIMIT 1000', m.id);
           return json(200, {
             messages
           });
@@ -391,7 +413,7 @@ export async function createApp(options = {}) {
           body: text,
           created: Date.now()
         };
-        await run('INSERT INTO messages VALUES(?,?,?,?,?)', message.id, m.id, u.id, text, message.created);
+        await run('INSERT INTO messages(id,match_id,sender,body,created) VALUES(?,?,?,?,?)', message.id, m.id, u.id, text, message.created);
         return json(201, {
           message
         });
@@ -417,7 +439,7 @@ export async function createApp(options = {}) {
         if (route === '/api/report' && !reason) fail(400, 'A report reason is required.');
         await transaction(async () => {
           if (route === '/api/report') await run('INSERT INTO reports VALUES(?,?,?,?,?)', id(), u.id, target, reason, Date.now());
-          await run('INSERT OR IGNORE INTO blocks VALUES(?,?)', u.id, target);
+          await run('INSERT INTO blocks VALUES(?,?) ON CONFLICT(from_id,to_id) DO NOTHING', u.id, target);
           await run('DELETE FROM matches WHERE (a=? AND b=?) OR (a=? AND b=?)', u.id, target, target, u.id);
           await run('DELETE FROM likes WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)', u.id, target, target, u.id);
         });
@@ -430,7 +452,7 @@ export async function createApp(options = {}) {
         return json(200, {
           question: 'Best canteen snack?',
           options: ['Samosa', 'Maggi', 'Vada pav', 'Momos'],
-          counts: await all('SELECT choice,COUNT(*) AS count FROM votes GROUP BY choice'),
+          counts: await all('SELECT choice,COUNT(*)::integer AS count FROM votes GROUP BY choice'),
           vote: (await get('SELECT choice FROM votes WHERE user_id=?', u.id))?.choice || ''
         });
       }
@@ -438,7 +460,7 @@ export async function createApp(options = {}) {
         const u = await requireUser(req),
           b = await body(req);
         if (!['Samosa', 'Maggi', 'Vada pav', 'Momos'].includes(b.choice)) fail(400, 'Invalid vote.');
-        await run('INSERT OR REPLACE INTO votes VALUES(?,?)', u.id, b.choice);
+        await run('INSERT INTO votes VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET choice=excluded.choice', u.id, b.choice);
         return json(200, {
           ok: true
         });
@@ -493,7 +515,7 @@ export async function createApp(options = {}) {
     db,
     close: () => {
       server.close();
-      db.close();
+      return db.close();
     }
   };
 }
@@ -502,6 +524,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     server
   } = await createApp();
   const port = Number(process.env.PORT || 3000),
-    host = process.env.HOST || '127.0.0.1';
+    host = process.env.HOST || (process.env.RENDER ? '0.0.0.0' : '127.0.0.1');
   server.listen(port, host, () => console.log('Campus Love listening on http://' + host + ':' + port));
 }

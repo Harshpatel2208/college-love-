@@ -10,7 +10,6 @@ apps/
   mobile/    Expo React Native app
 render.yaml  Render deployment blueprint
 compose.yaml Local PostgreSQL for development
-archive/     Historical prototype
 ```
 
 ## Local development
@@ -30,8 +29,6 @@ Open http://localhost:3000. See [web setup](apps/web/README.md) for configuratio
 
 ## Render
 
-After pushing these local changes, import the repository as a Render Blueprint using `render.yaml`. It defines a free web service and a free PostgreSQL database for testing. Review the plan before creating resources. Free Render PostgreSQL has an expiration period, so choose an appropriate paid plan for persistent production use. Configure Resend and college domains in Render before testing email login.
+After pushing these local changes, import the repository as a Render Blueprint using `render.yaml`. It defines a free web service and a free PostgreSQL database for testing. Review the plan before creating resources. Free Render PostgreSQL has an expiration period, so choose an appropriate paid plan for persistent production use. Configure Brevo and college domains in Render before testing email login.
 
-The mobile app points `EXPO_PUBLIC_API_URL` to the deployed Render HTTPS URL. It is built and distributed separately using Expo.
-
-This local migration does not transfer any existing Turso data. Back up and migrate existing data before switching a live application.
+Vercel serves the website and forwards API requests to Render. The mobile app connects directly to Render. Android APKs are published in [GitHub Releases](https://github.com/Harshpatel2208/college-love-/releases).

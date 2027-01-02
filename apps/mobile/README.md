@@ -15,6 +15,6 @@ notepad .env
 npm start
 ```
 
-Set `EXPO_PUBLIC_API_URL` to the API origin. Android emulators default to `http://10.0.2.2:3000`; iOS simulators default to `http://localhost:3000`. Physical devices need a reachable LAN address during development or the deployed HTTPS origin. Login sessions are stored in SecureStore.
+Set `EXPO_PUBLIC_API_URL` to the API origin. The app defaults to the hosted Render API. For local development, set the URL to a backend reachable by the emulator or phone. Login sessions are stored in SecureStore.
 
-For production, set the URL to the Vercel website origin and build the mobile app with Expo. Vercel hosts the website and API.
+Build Android APKs separately and publish them through GitHub Releases.

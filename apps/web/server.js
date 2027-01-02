@@ -5,7 +5,6 @@ import { promisify } from 'node:util';
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import nodemailer from 'nodemailer';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const DAY = 86400000;
 const derivePassword = promisify(scrypt);
@@ -67,17 +66,6 @@ export async function createApp(options = {}) {
   if (env.RENDER) allowedOrigins.add('https://college-love.vercel.app');
   const codeSecret = options.codeSecret || env.CODE_SECRET || randomBytes(32).toString('hex');
   const digestCode = (email, code) => createHmac('sha256', codeSecret).update(email + ':' + code).digest('hex');
-  const transport = env.SMTP_HOST && env.MAIL_FROM ? nodemailer.createTransport({
-    host: env.SMTP_HOST,
-    port: Number(env.SMTP_PORT || 587),
-    secure: env.SMTP_SECURE === 'true',
-    ...(env.SMTP_USER ? {
-      auth: {
-        user: env.SMTP_USER,
-        pass: env.SMTP_PASS
-      }
-    } : {})
-  }) : null;
   const sendMail = options.sendMail || (env.BREVO_API_KEY && env.MAIL_FROM ? async (email, code) => {
     const response = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
@@ -96,19 +84,7 @@ export async function createApp(options = {}) {
       console.warn('Brevo OTP request rejected', {status: response.status, code});
       throw new Error('Brevo email delivery failed.');
     }
-  } : env.RESEND_API_KEY && env.MAIL_FROM ? async (email, code) => {
-    const response=await fetch('https://api.resend.com/emails',{
-      method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},
-      body:JSON.stringify({from:env.MAIL_FROM,to:[email],subject:'Your Campus Love verification code',text:'Your verification code is '+code+'. It expires in 10 minutes.'}),
-      signal:AbortSignal.timeout(10000)
-    });
-    if (!response.ok) throw new Error('Email delivery failed.');
-  } : transport ? async (email, code) => transport.sendMail({
-    from: env.MAIL_FROM,
-    to: email,
-    subject: 'Your Campus Love verification code',
-    text: 'Your verification code is ' + code + '. It expires in 10 minutes.'
-  }) : null);
+  } : null);
   const domains = (env.COLLEGE_DOMAINS || 'edu,ac.in').split(',').map(x => x.trim().toLowerCase().replace(/^\./, '')).filter(Boolean);
   const allowedEmail = email => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && domains.some(d => email.split('@')[1].endsWith('.' + d) || email.split('@')[1] === d);
   const blocked = async (a, b) => !!(await get('SELECT 1 FROM blocks WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)', a, b, b, a));
@@ -190,7 +166,7 @@ export async function createApp(options = {}) {
         const b = await body(req),
           email = clean(b.email, 254).toLowerCase();
         if (!allowedEmail(email)) fail(400, 'Use an approved college email address.');
-        if (!sendMail) fail(503, 'Email delivery is not configured. Set SMTP settings on the server.');
+        if (!sendMail) fail(503, 'Email delivery is not configured. Set the Brevo key and sender on the server.');
         const old = await get('SELECT sent FROM codes WHERE email=?', email);
         if (old && Date.now() - old.sent < 60000) fail(429, 'Wait one minute before requesting another code.');
         const code = String(randomInt(100000, 1000000)),

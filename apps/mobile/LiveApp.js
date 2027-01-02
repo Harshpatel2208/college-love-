@@ -1,5 +1,5 @@
-import React, {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Alert, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, Switch, Text, TextInput, View, findNodeHandle} from 'react-native';
+import React, {createContext, useContext, useEffect, useRef, useState} from 'react';
+import {ActivityIndicator, Alert, BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, Switch, Text, TextInput, View, findNodeHandle} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Ionicons} from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -11,6 +11,7 @@ const tabs = [['Discover','compass'],['Likes','heart'],['Chats','chatbubbles'],[
 const p = {bg:'#ffffff',ink:'#101010',muted:'#666666',line:'#bcbcbc',card:'#ffffff'};
 const blank = () => ({name:'',college:'',age:'',course:'',year:'',intent:'',bio:'',photos:[],exam:false});
 const ico = (name,size=22,color=p.ink) => <Ionicons name={name} size={size} color={color}/>;
+const RevealField = createContext(null);
 function FormScroll({children, ...props}) {
   const scroll = useRef(null);
   const revealFocusedField = () => {
@@ -24,15 +25,19 @@ function FormScroll({children, ...props}) {
   }, []);
   return <ScrollView ref={scroll} style={{flex:1}} keyboardShouldPersistTaps="handled"
     keyboardDismissMode={Platform.OS==='ios'?'interactive':'on-drag'}
-    onLayout={() => {if (Keyboard.isVisible()) revealFocusedField();}} {...props}>{children}</ScrollView>;
+    onLayout={() => {if (Keyboard.isVisible()) revealFocusedField();}} {...props}>
+    <RevealField.Provider value={revealFocusedField}>{children}</RevealField.Provider>
+  </ScrollView>;
 }
 function Button({label,onPress,primary=false,icon}) {
   return <Pressable accessibilityRole="button" onPress={onPress} style={[s.action,{borderColor:p.ink,backgroundColor:primary?p.ink:p.bg}]}>
     {icon && ico(icon,19,primary?p.bg:p.ink)}<Text style={[s.actionText,{color:primary?p.bg:p.ink}]}>{label}</Text>
   </Pressable>;
 }
-function Field(props) {
-  return <TextInput placeholderTextColor={p.muted} style={[s.input,{color:p.ink,borderColor:p.line}]} {...props}/>;
+function Field({onFocus,...props}) {
+  const reveal = useContext(RevealField);
+  return <TextInput placeholderTextColor={p.muted} style={[s.input,{color:p.ink,borderColor:p.line}]} {...props}
+    onFocus={event=>{onFocus?.(event);if(Keyboard.isVisible())requestAnimationFrame(()=>reveal?.());}}/>;
 }
 function Title({children}) {return <Text style={[s.heading,{color:p.ink}]}>{children}</Text>;}
 function Copy({children}) {return <Text style={[s.copy,{color:p.muted}]}>{children}</Text>;}
@@ -58,6 +63,7 @@ function Content() {
   const [messages,setMessages] = useState([]);
   const [draft,setDraft] = useState('');
   const [modal,setModal] = useState('');
+  const isFormScreen = ['credentials','profile','comment','super-comment','filter'].includes(modal);
   const [target,setTarget] = useState(null);
   const [form,setForm] = useState(blank);
   const [filter,setFilter] = useState('');
@@ -72,13 +78,18 @@ function Content() {
     try {await fn();} catch(e) {showError(e);} finally {setBusy(false);}
   };
   const close = () => {
+    if (isFormScreen) Keyboard.dismiss();
     if (modal==='credentials') {
-      Keyboard.dismiss();
       setUsername('');
       setPassword('');
     }
     setModal('');setDraft('');setError('');
   };
+  useEffect(() => {
+    if (!isFormScreen) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {close();return true;});
+    return () => subscription.remove();
+  }, [modal,isFormScreen]);
   const open = (name,person=null) => {setTarget(person);setDraft('');setError('');setModal(name);};
   const signOut = async () => {
     await api('/auth/logout','POST',{}).catch(()=>{});
@@ -243,19 +254,20 @@ function Content() {
     return null;
   };
   if(!ready)return <SafeAreaView style={[s.root,{backgroundColor:p.bg}]}><Copy>Loading…</Copy></SafeAreaView>;
-  if(modal==='credentials')return (
+  if(isFormScreen)return (
     <SafeAreaView style={[s.root,{backgroundColor:p.bg}]}>
       <StatusBar barStyle="dark-content" backgroundColor={p.bg}/>
       <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
         <FormScroll contentContainerStyle={s.content}>
-          <Title>Set username and password</Title>
+          {modal==='credentials'?<><Title>Set username and password</Title>
           <Copy>Use these the next time you sign in. Choose a password with at least 12 characters.</Copy>
           <Text style={s.itemTitle}>Username</Text>
           <Field accessibilityLabel="Username" value={username} onChangeText={setUsername} placeholder="Username" autoCapitalize="none" autoCorrect={false} maxLength={24}/>
           <Text style={s.itemTitle}>Password</Text>
           <Field accessibilityLabel="Password" value={password} onChangeText={setPassword} placeholder="Password" secureTextEntry autoCapitalize="none" maxLength={128}/>
-          {!!error && <Text style={{color:'#a31c39',fontWeight:'700'}}>{error}</Text>}
           <Button label="Save credentials" primary onPress={saveCredentials}/>
+          </>:renderModal()}
+          {!!error && <Text style={{color:'#a31c39',fontWeight:'700'}}>{error}</Text>}
           <Button label="Close" onPress={close}/>
         </FormScroll>
       </KeyboardAvoidingView>
@@ -282,15 +294,15 @@ function Content() {
       <View style={[s.navIcon,{backgroundColor:tab===label?p.ink:'transparent'}]}>{ico(tab===label?icon:icon+'-outline',21,tab===label?p.bg:p.ink)}</View>
       <Text style={{fontSize:11,fontWeight:tab===label?'800':'500',color:p.ink}}>{label}</Text>
     </Pressable>)}</View>}
-    <Modal visible={!!modal} transparent={modal!=='profile'} animationType="slide" onRequestClose={close}>
-      <KeyboardAvoidingView style={modal==='profile'?{flex:1,backgroundColor:p.bg}:s.modalRoot} behavior={Platform.OS==='ios'?'padding':undefined}>
-        {modal!=='profile' && <Pressable style={s.scrim} onPress={close}/>}
-        <SafeAreaView edges={modal==='profile'?['top','bottom']:['bottom']} style={modal==='profile'?{flex:1,backgroundColor:p.bg}: [s.sheet,{backgroundColor:p.bg,borderColor:p.ink}]}>
-          <FormScroll style={modal==='profile'?{flex:1}:{flexGrow:0}} contentContainerStyle={{padding:modal==='profile'?16:0,paddingBottom:24}}>{modal!=='profile' && <View style={s.sheetTop}><View style={[s.handle,{backgroundColor:p.line}]}/></View>}
+    <Modal visible={!!modal} transparent animationType="slide" onRequestClose={close}>
+      <View style={s.modalRoot}>
+        <Pressable style={s.scrim} onPress={close}/>
+        <SafeAreaView edges={['bottom']} style={[s.sheet,{backgroundColor:p.bg,borderColor:p.ink}]}>
+          <ScrollView style={{flexGrow:0}} contentContainerStyle={{paddingBottom:24}}><View style={s.sheetTop}><View style={[s.handle,{backgroundColor:p.line}]}/></View>
             {renderModal()}{!!error && <Text style={{color:'#a31c39',fontWeight:'700'}}>{error}</Text>}<Button label="Close" onPress={close}/>
-          </FormScroll>
+          </ScrollView>
         </SafeAreaView>
-      </KeyboardAvoidingView>
+      </View>
     </Modal>
   </SafeAreaView>;
 }

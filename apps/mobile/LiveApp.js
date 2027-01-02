@@ -71,7 +71,14 @@ function Content() {
     setBusy(true);setError('');
     try {await fn();} catch(e) {showError(e);} finally {setBusy(false);}
   };
-  const close = () => {setModal('');setDraft('');setError('');};
+  const close = () => {
+    if (modal==='credentials') {
+      Keyboard.dismiss();
+      setUsername('');
+      setPassword('');
+    }
+    setModal('');setDraft('');setError('');
+  };
   const open = (name,person=null) => {setTarget(person);setDraft('');setError('');setModal(name);};
   const signOut = async () => {
     await api('/auth/logout','POST',{}).catch(()=>{});
@@ -216,7 +223,6 @@ function Content() {
     <Button label="Delete account" onPress={()=>Alert.alert('Delete account?','This permanently deletes your profile and conversations.',[{text:'Cancel',style:'cancel'},{text:'Delete',style:'destructive',onPress:()=>execute(async()=>{await api('/me','DELETE');await saveSession(null);setUser(null);setTab('Discover');setCodeSent(false);})}])}/>
   </>;
   const renderModal = () => {
-    if(modal==='credentials')return <><Title>Set username and password</Title><Copy>Use these the next time you sign in. Choose a password with at least 12 characters.</Copy><Field value={username} onChangeText={setUsername} placeholder="Username" autoCapitalize="none" autoCorrect={false} maxLength={24}/><Field value={password} onChangeText={setPassword} placeholder="Password" secureTextEntry autoCapitalize="none" maxLength={128}/><Button label="Save credentials" primary onPress={saveCredentials}/></>;
     if(modal==='profile') return <>
       <Title>{user?.complete?'Edit profile':'Create profile'}</Title>
       <Copy>Students must be 18 or older. Add two to six photos.</Copy>
@@ -237,6 +243,24 @@ function Content() {
     return null;
   };
   if(!ready)return <SafeAreaView style={[s.root,{backgroundColor:p.bg}]}><Copy>Loading…</Copy></SafeAreaView>;
+  if(modal==='credentials')return (
+    <SafeAreaView style={[s.root,{backgroundColor:p.bg}]}>
+      <StatusBar barStyle="dark-content" backgroundColor={p.bg}/>
+      <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
+        <FormScroll contentContainerStyle={s.content}>
+          <Title>Set username and password</Title>
+          <Copy>Use these the next time you sign in. Choose a password with at least 12 characters.</Copy>
+          <Text style={s.itemTitle}>Username</Text>
+          <Field accessibilityLabel="Username" value={username} onChangeText={setUsername} placeholder="Username" autoCapitalize="none" autoCorrect={false} maxLength={24}/>
+          <Text style={s.itemTitle}>Password</Text>
+          <Field accessibilityLabel="Password" value={password} onChangeText={setPassword} placeholder="Password" secureTextEntry autoCapitalize="none" maxLength={128}/>
+          {!!error && <Text style={{color:'#a31c39',fontWeight:'700'}}>{error}</Text>}
+          <Button label="Save credentials" primary onPress={saveCredentials}/>
+          <Button label="Close" onPress={close}/>
+        </FormScroll>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
   return <SafeAreaView style={[s.root,{backgroundColor:p.bg}]} edges={['top','bottom']}>
     <StatusBar barStyle="dark-content" backgroundColor={p.bg}/>
     <View style={[s.header,{borderColor:p.ink}]}><View style={s.brand}><View style={s.brandIcon}><Text style={{fontSize:19}}>♥</Text></View><Text style={[s.brandText,{color:p.ink}]}>Campus Love</Text></View></View>

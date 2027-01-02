@@ -1,12 +1,14 @@
 import http from 'node:http';
 import { openDatabase } from './database.js';
-import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual, scrypt } from 'node:crypto';
+import { promisify } from 'node:util';
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import nodemailer from 'nodemailer';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const DAY = 86400000;
+const derivePassword = promisify(scrypt);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fail = (status, message) => {
   throw Object.assign(new Error(message), {
@@ -39,6 +41,7 @@ export async function createApp(options = {}) {
       photos TEXT NOT NULL DEFAULT '[]', exam INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0, created BIGINT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS codes (email TEXT PRIMARY KEY, digest TEXT NOT NULL, expires BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, sent BIGINT NOT NULL);
+    CREATE TABLE IF NOT EXISTS credentials (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, n INTEGER NOT NULL, expires BIGINT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires BIGINT NOT NULL);
     CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, mime TEXT NOT NULL, bytes BYTEA NOT NULL);
@@ -231,11 +234,42 @@ export async function createApp(options = {}) {
           user: {
             ...publicUser(u),
             email: u.email,
+            username: (await get('SELECT username FROM credentials WHERE user_id=?',u.id))?.username || null,
             complete: !!u.complete
           }
         }, req.headers.origin ? {
           'Set-Cookie': 'campus_session=' + token + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000' + (secure ? '; Secure' : '')
         } : {});
+      }
+      if (route === '/api/auth/credentials' && method === 'POST') {
+        const user = await requireUser(req);
+        await rate('credentials:' + user.id, 8, 3600000);
+        const {username, password} = await body(req);
+        const handle = typeof username === 'string' ? username.trim().toLowerCase() : '';
+        if (!/^[a-z0-9_]{3,24}$/.test(handle)) fail(400,'Username must be 3–24 letters, numbers or underscores.');
+        if (typeof password !== 'string' || password.length < 12 || password.length > 128) fail(400,'Use a password of 12–128 characters.');
+        const salt = randomBytes(16).toString('hex');
+        const digest = (await derivePassword(password,salt,64)).toString('hex');
+        const inserted = await get('INSERT INTO credentials(user_id,username,salt,digest) VALUES(?,?,?,?) ON CONFLICT DO NOTHING RETURNING username',user.id,handle,salt,digest);
+        if (!inserted) fail(409,'Username unavailable or credentials already set.');
+        return json(201, inserted);
+      }
+      if (route === '/api/auth/password' && method === 'POST') {
+        await rate('password-ip:' + ip,30,900000);
+        const {username,password} = await body(req);
+        const handle = typeof username === 'string' ? username.trim().toLowerCase() : '';
+        if (!/^[a-z0-9_]{3,24}$/.test(handle) || typeof password !== 'string' || password.length > 128) fail(401,'Invalid username or password.');
+        await rate('password-user:' + handle,10,900000);
+        const credential = await get('SELECT * FROM credentials WHERE username=?',handle);
+        const digest = await derivePassword(password,credential?.salt || 'invalid-account',64);
+        if (!credential || !timingSafeEqual(digest,Buffer.from(credential.digest,'hex'))) fail(401,'Invalid username or password.');
+        const user = await get('SELECT * FROM users WHERE id=?',credential.user_id);
+        if (!user) fail(401,'Invalid username or password.');
+        const token = randomBytes(32).toString('hex');
+        await run('INSERT INTO sessions VALUES(?,?,?)',hash(token),user.id,Date.now()+30*DAY);
+        return json(200,{...(req.headers.origin?{}:{token}),user:{...publicUser(user),email:user.email,username:handle,complete:!!user.complete}},req.headers.origin?{
+          'Set-Cookie':'campus_session='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000'+(secure?'; Secure':'')
+        }:{});
       }
       if (route === '/api/me' && method === 'GET') {
         const u = await requireUser(req);
@@ -243,6 +277,7 @@ export async function createApp(options = {}) {
           user: {
             ...publicUser(u),
             email: u.email,
+            username: (await get('SELECT username FROM credentials WHERE user_id=?',u.id))?.username || null,
             complete: !!u.complete
           }
         });

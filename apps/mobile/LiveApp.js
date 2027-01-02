@@ -1,5 +1,5 @@
-import React, {useEffect, useState} from 'react';
-import {Alert, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, Switch, Text, TextInput, View} from 'react-native';
+import React, {useEffect, useRef, useState} from 'react';
+import {ActivityIndicator, Alert, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, Switch, Text, TextInput, View, findNodeHandle} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Ionicons} from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -10,6 +10,21 @@ const tabs = [['Discover','compass'],['Likes','heart'],['Chats','chatbubbles'],[
 const p = {bg:'#ffffff',ink:'#101010',muted:'#666666',line:'#bcbcbc',card:'#ffffff'};
 const blank = () => ({name:'',college:'',age:'',course:'',year:'',intent:'',bio:'',photos:[],exam:false});
 const ico = (name,size=22,color=p.ink) => <Ionicons name={name} size={size} color={color}/>;
+function FormScroll({children, ...props}) {
+  const scroll = useRef(null);
+  const revealFocusedField = () => {
+    const field = TextInput.State.currentlyFocusedInput();
+    const node = field && findNodeHandle(field);
+    if (node) scroll.current?.scrollResponderScrollNativeHandleToKeyboard(node, 24, true);
+  };
+  useEffect(() => {
+    const subscription = Keyboard.addListener('keyboardDidShow', revealFocusedField);
+    return () => subscription.remove();
+  }, []);
+  return <ScrollView ref={scroll} style={{flex:1}} keyboardShouldPersistTaps="handled"
+    keyboardDismissMode={Platform.OS==='ios'?'interactive':'on-drag'}
+    onLayout={() => {if (Keyboard.isVisible()) revealFocusedField();}} {...props}>{children}</ScrollView>;
+}
 function Button({label,onPress,primary=false,icon}) {
   return <Pressable accessibilityRole="button" onPress={onPress} style={[s.action,{borderColor:p.ink,backgroundColor:primary?p.ink:p.bg}]}>
     {icon && ico(icon,19,primary?p.bg:p.ink)}<Text style={[s.actionText,{color:primary?p.bg:p.ink}]}>{label}</Text>
@@ -30,6 +45,11 @@ function Content() {
   const [email,setEmail] = useState('');
   const [code,setCode] = useState('');
   const [codeSent,setCodeSent] = useState(false);
+  const [passwordMode,setPasswordMode] = useState(false);
+  const [username,setUsername] = useState('');
+  const [password,setPassword] = useState('');
+  const [refreshing,setRefreshing] = useState(false);
+  const [refreshMessage,setRefreshMessage] = useState('');
   const [data,setData] = useState([]);
   const [poll,setPoll] = useState(null);
   const [chat,setChat] = useState(null);
@@ -57,7 +77,7 @@ function Content() {
   };
   useEffect(()=>{
     (async()=>{
-      try {await restoreSession();const r=await api('/me');setUser(r.user);if(!r.user.complete){setForm({...blank(),...r.user,photos:[]});setModal('profile');}}
+      try {await restoreSession();const r=await api('/me');setUser(r.user);if(!r.user.username){setModal('credentials');}else if(!r.user.complete){setForm({...blank(),...r.user,photos:[]});setModal('profile');}}
       catch (e) {if(e.status===401)await saveSession(null).catch(()=>{});else showError(e);}
       finally {setReady(true);}
     })();
@@ -82,8 +102,26 @@ function Content() {
   },[chat]);
   const go = t => {setTab(t);setChat(null);setData([]);close();};
   const signIn = () => execute(async()=>{
-    if(!codeSent) {await api('/auth/request','POST',{email});setCodeSent(true);}
-    else {const r=await api('/auth/verify','POST',{email,code});await saveSession(r.token);setUser(r.user);setTab(r.user.complete?'Discover':'Me');if(!r.user.complete){setForm({...blank(),...r.user,photos:[]});setModal('profile');}}
+    if(!passwordMode && !codeSent) {await api('/auth/request','POST',{email});setCodeSent(true);return;}
+    const r=passwordMode ? await api('/auth/password','POST',{username,password}) : await api('/auth/verify','POST',{email,code});
+    await saveSession(r.token);
+    setPassword('');setUsername('');setCode('');setCodeSent(false);setPasswordMode(false);
+    setUser(r.user);setTab(r.user.complete?'Discover':'Me');
+    if(!r.user.username) setModal('credentials');
+    else if(!r.user.complete){setForm({...blank(),...r.user,photos:[]});setModal('profile');}
+  });
+  const saveCredentials = () => execute(async()=>{
+    const result=await api('/auth/credentials','POST',{username,password});
+    setUser({...user,username:result.username});setUsername('');setPassword('');Keyboard.dismiss();
+    if(user.complete) close();
+    else {setForm({...blank(),...user,photos:[]});setModal('profile');}
+  });
+  const refreshDiscover = () => execute(async()=>{
+    setRefreshing(true);setRefreshMessage('');
+    try {
+      await Promise.all([reload('Discover'),new Promise(resolve=>setTimeout(resolve,450))]);
+      setRefreshMessage('Profiles refreshed');
+    } finally {setRefreshing(false);}
   });
   const edit = () => {setForm({...blank(),...user,photos:user.photos.map(uri=>({id:photoId(uri),uri}))});open('profile');};
   const field = (key,value) => setForm(old=>({...old,[key]:value}));
@@ -101,7 +139,7 @@ function Content() {
       else {const r=await api('/media','POST',{base64:photo.base64});ids.push(r.id);}
     }
     const r=await api('/me','PUT',{...form,age:Number(form.age),photos:ids});
-    setUser(r.user);setTab('Discover');close();
+    setUser({...r.user,username:user.username});setTab('Discover');close();
   });
   const like = (person,note='',kind='like') => execute(async()=>{
     const r=await api('/likes','POST',{id:person.id,note,kind});close();
@@ -134,7 +172,9 @@ function Content() {
       </View><View style={s.controls}>
         {[['close','Pass',()=>pass(person)],['chatbubble-outline','Comment',()=>open('comment',person)],['star','Super like',()=>like(person,'','super')],['heart','Like',()=>like(person)]].map(([i,l,fn],idx)=><Pressable key={l} accessibilityLabel={l} onPress={fn} style={[s.control,{borderColor:p.ink,backgroundColor:idx===3?p.ink:p.bg}]}>{ico(i,24,idx===3?p.bg:p.ink)}</Pressable>)}
       </View><Button label="Super comment" onPress={()=>open('super-comment',person)}/><Button label="Report or block" onPress={()=>open('report',person)}/></> :
-      <View style={[s.empty,{borderColor:p.ink}]}><Title>No profiles yet</Title><Copy>Verified students appear here after completing their profiles.</Copy><Button label="Refresh" onPress={()=>execute(()=>reload())}/></View>}
+      <View style={[s.empty,{borderColor:p.ink}]}><Title>No profiles yet</Title><Copy>Students appear here after completing their profiles.</Copy></View>}
+      <Button label={refreshing?'Refreshing…':'Refresh'} onPress={refreshDiscover}/>
+      {refreshing ? <ActivityIndicator accessibilityLabel="Refreshing profiles" color={p.ink}/> : <Text accessibilityLiveRegion="polite" style={{color:p.muted}}>{refreshMessage}</Text>}
     </>;
   };
   const renderLikes = () => <><Title>Likes you</Title><Copy>Incoming likes from students.</Copy>
@@ -146,6 +186,7 @@ function Content() {
   </> : <><Title>Chats</Title><Copy>Mutual matches appear here.</Copy>{data.length ? data.map(m=><Pressable key={m.id} onPress={()=>{setChat(m.id);setMessages([]);}} style={[s.listCard,{borderColor:p.ink}]}><Avatar uri={m.profile.photos[0]}/><View style={{flex:1}}><Text style={s.itemTitle}>{m.profile.name}</Text><Copy>{m.last?.body || 'Start a conversation'}</Copy></View>{ico('chevron-forward')}</Pressable>) : <Copy>No matches yet.</Copy>}</>;
   const renderPolls = () => <><Title>Campus polls</Title>{poll && <View style={[s.panel,{borderColor:p.ink}]}><Title>{poll.question}</Title>{poll.options.map(o=><Button key={o} label={o+' · '+(poll.counts.find(c=>c.choice===o)?.count || 0)} primary={poll.vote===o} onPress={()=>execute(async()=>{await api('/poll','POST',{choice:o});await reload();})}/>)}</View>}</>;
   const renderMe = () => <><Title>{user.name}</Title><Copy>{user.college} · {user.age}</Copy><View style={s.tags}>{user.photos.map(uri=><Avatar key={uri} uri={uri}/>)}</View><Copy>{user.bio}</Copy>
+    {user.username ? <Copy>@{user.username}</Copy> : <Button label="Set username and password" onPress={()=>open('credentials')}/>}
     <Button label="Edit profile" primary onPress={edit}/>
     <View style={s.setting}><Text style={s.itemTitle}>Exam mode</Text><Switch value={!!user.exam} onValueChange={v=>execute(async()=>{const r=await api('/me','PUT',{...user,photos:user.photos.map(photoId),exam:v});setUser(r.user);})}/></View>
     <Button label="Blocked profiles" onPress={()=>execute(async()=>{setBlocks((await api('/blocks')).blocked);open('blocks');})}/>
@@ -153,6 +194,7 @@ function Content() {
     <Button label="Delete account" onPress={()=>Alert.alert('Delete account?','This permanently deletes your profile and conversations.',[{text:'Cancel',style:'cancel'},{text:'Delete',style:'destructive',onPress:()=>execute(async()=>{await api('/me','DELETE');await saveSession(null);setUser(null);setTab('Discover');setCodeSent(false);})}])}/>
   </>;
   const renderModal = () => {
+    if(modal==='credentials')return <><Title>Set username and password</Title><Copy>Use these the next time you sign in. Choose a password with at least 12 characters.</Copy><Field value={username} onChangeText={setUsername} placeholder="Username" autoCapitalize="none" autoCorrect={false} maxLength={24}/><Field value={password} onChangeText={setPassword} placeholder="Password" secureTextEntry autoCapitalize="none" maxLength={128}/><Button label="Save credentials" primary onPress={saveCredentials}/></>;
     if(modal==='profile') return <>
       <Title>{user?.complete?'Edit profile':'Create profile'}</Title>
       <Copy>Students must be 18 or older. Add two to six photos.</Copy>
@@ -177,29 +219,30 @@ function Content() {
     <StatusBar barStyle="dark-content" backgroundColor={p.bg}/>
     <View style={[s.header,{borderColor:p.ink}]}><View style={s.brand}><View style={s.brandIcon}><Text style={{fontSize:19}}>♥</Text></View><Text style={[s.brandText,{color:p.ink}]}>Campus Love</Text></View></View>
     <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
-      <ScrollView key={tab+(chat||'')} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+      <FormScroll key={tab+(chat||'')} contentContainerStyle={s.content}>
         {!user ? <>
           <Text style={{fontSize:64}}>💘</Text><Title>Meet your campus.</Title><Copy>Sign in with your college email to connect with verified students.</Copy>
-          {!codeSent ? <Field value={email} onChangeText={setEmail} placeholder="you@college.ac.in" keyboardType="email-address" autoCapitalize="none"/> :
+          {passwordMode ? <><Field value={username} onChangeText={setUsername} placeholder="Username" autoCapitalize="none" autoCorrect={false}/><Field value={password} onChangeText={setPassword} placeholder="Password" secureTextEntry autoCapitalize="none"/></> : !codeSent ? <Field value={email} onChangeText={setEmail} placeholder="you@college.ac.in" keyboardType="email-address" autoCapitalize="none"/> :
             <><Copy>Enter the six-digit code sent to {email}.</Copy><Field value={code} onChangeText={setCode} placeholder="Verification code" keyboardType="number-pad" maxLength={6}/></>}
-          <Button label={codeSent?'Verify email':'Send code'} primary onPress={signIn}/>
+          <Button label={passwordMode?'Sign in':codeSent?'Verify email':'Send code'} primary onPress={signIn}/>
+          {!codeSent && <Button label={passwordMode?'Use email OTP':'Use username and password'} onPress={()=>{setPasswordMode(!passwordMode);setPassword('');setError('');}}/>}
           {codeSent && <Button label="Change email" onPress={()=>{setCodeSent(false);setCode('');setError('');}}/>}
-        </> : !user.complete ? <><Title>Finish your profile</Title><Button label="Continue setup" primary onPress={()=>{setForm({...blank(),...user,photos:[]});open('profile');}}/></> :
+        </> : !user.complete ? <><Title>Finish your profile</Title><Button label="Continue setup" primary onPress={()=>{if(!user.username){open('credentials');return;}setForm({...blank(),...user,photos:[]});open('profile');}}/></> :
           tab==='Discover'?renderDiscover():tab==='Likes'?renderLikes():tab==='Chats'?renderChats():tab==='Polls'?renderPolls():renderMe()}
         {!!error && !modal && <Text style={{color:'#a31c39',fontWeight:'700'}}>{error}</Text>}
-      </ScrollView>
+      </FormScroll>
     </KeyboardAvoidingView>
     {user?.complete && <View style={[s.nav,{borderColor:p.ink,backgroundColor:p.bg}]}>{tabs.map(([label,icon])=><Pressable key={label} onPress={()=>go(label)} style={s.navItem}>
       <View style={[s.navIcon,{backgroundColor:tab===label?p.ink:'transparent'}]}>{ico(tab===label?icon:icon+'-outline',21,tab===label?p.bg:p.ink)}</View>
       <Text style={{fontSize:11,fontWeight:tab===label?'800':'500',color:p.ink}}>{label}</Text>
     </Pressable>)}</View>}
-    <Modal visible={!!modal} transparent animationType="slide" onRequestClose={close}>
-      <KeyboardAvoidingView style={s.modalRoot} behavior={Platform.OS==='ios'?'padding':undefined}>
-        <Pressable style={s.scrim} onPress={close}/>
-        <SafeAreaView edges={['bottom']} style={[s.sheet,{backgroundColor:p.bg,borderColor:p.ink}]}>
-          <ScrollView keyboardShouldPersistTaps="handled"><View style={s.sheetTop}><View style={[s.handle,{backgroundColor:p.line}]}/></View>
+    <Modal visible={!!modal} transparent={modal!=='profile'} animationType="slide" onRequestClose={close}>
+      <KeyboardAvoidingView style={modal==='profile'?{flex:1,backgroundColor:p.bg}:s.modalRoot} behavior={Platform.OS==='ios'?'padding':undefined}>
+        {modal!=='profile' && <Pressable style={s.scrim} onPress={close}/>}
+        <SafeAreaView edges={modal==='profile'?['top','bottom']:['bottom']} style={modal==='profile'?{flex:1,backgroundColor:p.bg}: [s.sheet,{backgroundColor:p.bg,borderColor:p.ink}]}>
+          <FormScroll style={modal==='profile'?{flex:1}:{flexGrow:0}} contentContainerStyle={{padding:modal==='profile'?16:0,paddingBottom:24}}>{modal!=='profile' && <View style={s.sheetTop}><View style={[s.handle,{backgroundColor:p.line}]}/></View>}
             {renderModal()}{!!error && <Text style={{color:'#a31c39',fontWeight:'700'}}>{error}</Text>}<Button label="Close" onPress={close}/>
-          </ScrollView>
+          </FormScroll>
         </SafeAreaView>
       </KeyboardAvoidingView>
     </Modal>

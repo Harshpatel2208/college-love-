@@ -33,6 +33,14 @@ test('verified profiles, mutual matching, private chat, safety and deletion', as
     return {token:session.token,id:profile.user.id};
   }
   const a=await account('a@college.ac.in','A'), b=await account('b@college.ac.in','B');
+  const credentials={username:'Campus_A',password:'test-only password 123'};
+  assert.equal((await call('/auth/credentials','POST',credentials)).status,401);
+  assert.equal((await call('/auth/credentials','POST',credentials,a.token)).status,201);
+  assert.equal((await call('/auth/credentials','POST',credentials,b.token)).status,409);
+  assert.equal((await call('/auth/password','POST',{...credentials,password:'wrong password'})).status,401);
+  const login=await call('/auth/password','POST',credentials);
+  assert.equal(login.status,200);
+  assert.equal((await call('/me','GET',null,login.token)).user.username,'campus_a');
   assert.equal((await call('/discover','GET',null,a.token)).profiles[0].id,b.id);
   assert.equal((await call('/likes','POST',{id:b.id,note:'Hello'},a.token)).matched,false);
   assert.equal((await call('/likes','GET',null,b.token)).likes[0].note,'Hello');

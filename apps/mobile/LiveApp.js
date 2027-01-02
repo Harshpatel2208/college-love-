@@ -1,10 +1,11 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Alert, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, Switch, Text, TextInput, View, findNodeHandle} from 'react-native';
+import {ActivityIndicator, Alert, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, Switch, Text, TextInput, View, findNodeHandle} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Ionicons} from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import {api, mediaSource, restoreSession, saveSession} from './api';
 import {s} from './styles';
+import {androidVersion, checkAndroidUpdate} from './updates';
 
 const tabs = [['Discover','compass'],['Likes','heart'],['Chats','chatbubbles'],['Polls','stats-chart'],['Me','person']];
 const p = {bg:'#ffffff',ink:'#101010',muted:'#666666',line:'#bcbcbc',card:'#ffffff'};
@@ -50,6 +51,7 @@ function Content() {
   const [password,setPassword] = useState('');
   const [refreshing,setRefreshing] = useState(false);
   const [refreshMessage,setRefreshMessage] = useState('');
+  const [checkingUpdate,setCheckingUpdate] = useState(false);
   const [data,setData] = useState([]);
   const [poll,setPoll] = useState(null);
   const [chat,setChat] = useState(null);
@@ -185,7 +187,27 @@ function Content() {
     <Button label="Unmatch" onPress={unmatch}/>{data.find(x=>x.id===chat) && <Button label="Report or block" onPress={()=>open('report',data.find(x=>x.id===chat).profile)}/>}
   </> : <><Title>Chats</Title><Copy>Mutual matches appear here.</Copy>{data.length ? data.map(m=><Pressable key={m.id} onPress={()=>{setChat(m.id);setMessages([]);}} style={[s.listCard,{borderColor:p.ink}]}><Avatar uri={m.profile.photos[0]}/><View style={{flex:1}}><Text style={s.itemTitle}>{m.profile.name}</Text><Copy>{m.last?.body || 'Start a conversation'}</Copy></View>{ico('chevron-forward')}</Pressable>) : <Copy>No matches yet.</Copy>}</>;
   const renderPolls = () => <><Title>Campus polls</Title>{poll && <View style={[s.panel,{borderColor:p.ink}]}><Title>{poll.question}</Title>{poll.options.map(o=><Button key={o} label={o+' · '+(poll.counts.find(c=>c.choice===o)?.count || 0)} primary={poll.vote===o} onPress={()=>execute(async()=>{await api('/poll','POST',{choice:o});await reload();})}/>)}</View>}</>;
+  const checkUpdates = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const update = await checkAndroidUpdate();
+      if (!update) {
+        Alert.alert('You’re up to date','Campus Love '+androidVersion+' is the latest available Android version.');
+        return;
+      }
+      Alert.alert('Update available','Download the APK, then open it to install the update.',[
+        {text:'Later',style:'cancel'},
+        {text:'Download update',onPress:()=>Linking.openURL(update.url).catch(()=>Alert.alert('Could not open the download'))},
+      ]);
+    } catch (error) {
+      Alert.alert('Update check failed',error.message);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
   const renderMe = () => <><Title>{user.name}</Title><Copy>{user.college} · {user.age}</Copy><View style={s.tags}>{user.photos.map(uri=><Avatar key={uri} uri={uri}/>)}</View><Copy>{user.bio}</Copy>
+    {Platform.OS==='android' && <><Button label={checkingUpdate?'Checking for updates…':'Check for updates'} onPress={checkUpdates}/><Copy>Android version {androidVersion}</Copy></>}
     {user.username ? <Copy>@{user.username}</Copy> : <Button label="Set username and password" onPress={()=>open('credentials')}/>}
     <Button label="Edit profile" primary onPress={edit}/>
     <View style={s.setting}><Text style={s.itemTitle}>Exam mode</Text><Switch value={!!user.exam} onValueChange={v=>execute(async()=>{const r=await api('/me','PUT',{...user,photos:user.photos.map(photoId),exam:v});setUser(r.user);})}/></View>

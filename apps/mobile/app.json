@@ -2,7 +2,7 @@
   "expo": {
     "name": "Campus Love",
     "slug": "campus-love-mobile",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "plugins": [
@@ -15,7 +15,8 @@
       "expo-secure-store"
     ],
     "android": {
-      "package": "com.campusconnect.campuslove"
+      "package": "com.campusconnect.campuslove",
+      "versionCode": 2
     },
     "ios": {
       "bundleIdentifier": "com.campusconnect.campuslove",

@@ -60,6 +60,8 @@ export async function createApp(options = {}) {
   } = db;
   const origin = env.PUBLIC_ORIGIN || env.RENDER_EXTERNAL_URL || (env.VERCEL_URL ? 'https://' + env.VERCEL_URL : 'http://localhost:3000');
   const secure = origin.startsWith('https://');
+  const allowedOrigins = new Set([origin]);
+  if (env.RENDER) allowedOrigins.add('https://college-love.vercel.app');
   const codeSecret = options.codeSecret || env.CODE_SECRET || randomBytes(32).toString('hex');
   const digestCode = (email, code) => createHmac('sha256', codeSecret).update(email + ':' + code).digest('hex');
   const transport = env.SMTP_HOST && env.MAIL_FROM ? nodemailer.createTransport({
@@ -170,7 +172,7 @@ export async function createApp(options = {}) {
       res.setHeader('Referrer-Policy', 'same-origin');
       res.setHeader('X-Frame-Options', 'DENY');
       if (route.startsWith('/api/') && !['GET', 'HEAD'].includes(method)) {
-        if (req.headers.origin && req.headers.origin !== origin) fail(403, 'Origin not allowed.');
+        if (req.headers.origin && !allowedOrigins.has(req.headers.origin)) fail(403, 'Origin not allowed.');
         if (req.headers.cookie && !req.headers.authorization && !req.headers.origin) fail(403, 'Origin required.');
       }
       const ip = env.VERCEL ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown'

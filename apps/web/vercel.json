@@ -13,5 +13,7 @@
       ]
     }
   ],
-  "functions": { "api/[...path].js": { "maxDuration": 30 } }
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://campus-love-api.onrender.com/api/:path*" }
+  ]
 }

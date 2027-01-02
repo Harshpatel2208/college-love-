@@ -1,7 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
 
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android' ? 'http://10.0.2.2:3000' : 'http://localhost:3000')).replace(/\/$/,'');
+export const API_URL = (process.env.EXPO_PUBLIC_API_URL || 'https://campus-love-api.onrender.com').replace(/\/$/,'');
 const TOKEN_KEY = 'campus-love-session';
 let token = null;
 export async function restoreSession() { token = await SecureStore.getItemAsync(TOKEN_KEY); }

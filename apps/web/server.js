@@ -85,7 +85,12 @@ export async function createApp(options = {}) {
       }),
       signal: AbortSignal.timeout(10000)
     });
-    if (!response.ok) throw new Error('Brevo email delivery failed.');
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      const code = /^[a-z_]{1,50}$/.test(result?.code || '') ? result.code : 'unknown';
+      console.warn('Brevo OTP request rejected', {status: response.status, code});
+      throw new Error('Brevo email delivery failed.');
+    }
   } : env.RESEND_API_KEY && env.MAIL_FROM ? async (email, code) => {
     const response=await fetch('https://api.resend.com/emails',{
       method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},

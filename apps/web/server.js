@@ -73,7 +73,20 @@ export async function createApp(options = {}) {
       }
     } : {})
   }) : null;
-  const sendMail = options.sendMail || (env.RESEND_API_KEY && env.MAIL_FROM ? async (email, code) => {
+  const sendMail = options.sendMail || (env.BREVO_API_KEY && env.MAIL_FROM ? async (email, code) => {
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {'api-key': env.BREVO_API_KEY, 'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        sender: {name: 'Campus Love', email: env.MAIL_FROM},
+        to: [{email}],
+        subject: 'Your Campus Love verification code',
+        textContent: 'Your verification code is ' + code + '. It expires in 10 minutes.'
+      }),
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error('Brevo email delivery failed.');
+  } : env.RESEND_API_KEY && env.MAIL_FROM ? async (email, code) => {
     const response=await fetch('https://api.resend.com/emails',{
       method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},
       body:JSON.stringify({from:env.MAIL_FROM,to:[email],subject:'Your Campus Love verification code',text:'Your verification code is '+code+'. It expires in 10 minutes.'}),
